@@ -5,8 +5,9 @@ import { useActionState } from "react";
 import { signIn } from "@/app/(auth)/actions";
 import { Field, FormMessage, PasswordField, SubmitButton } from "../forms/Field";
 import { Icon } from "../ui/Icon";
+import { GoogleButton, OrDivider } from "./GoogleButton";
 
-export function SignInForm({ next, notice }: { next?: string; notice?: string }) {
+export function SignInForm({ next, notice, error, googleEnabled }: { next?: string; notice?: string; error?: string; googleEnabled?: boolean }) {
   const [state, action] = useActionState(signIn, {});
   return (
     <div style={{ animation: "fade .4s" }}>
@@ -19,8 +20,25 @@ export function SignInForm({ next, notice }: { next?: string; notice?: string })
         </Link>
       </p>
 
+      {notice && (
+        <div className="mb-4">
+          <FormMessage ok message={notice} />
+        </div>
+      )}
+      {error && !state.message && (
+        <div className="mb-4">
+          <FormMessage message={error} />
+        </div>
+      )}
+
+      {googleEnabled && (
+        <>
+          <GoogleButton role="client" next={next} />
+          <OrDivider />
+        </>
+      )}
+
       <form action={action} className="grid gap-4" noValidate>
-        {notice && <FormMessage ok message={notice} />}
         <FormMessage message={state.message} />
         <input type="hidden" name="next" value={next ?? ""} />
         <Field label="Email address" name="email" type="email" required autoComplete="email" placeholder="you@email.com" defaultValue={state.values?.email} error={state.errors?.email} />

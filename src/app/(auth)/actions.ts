@@ -1,10 +1,13 @@
 "use server";
 
 import { and, eq, inArray } from "drizzle-orm";
+import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import type { z } from "zod";
 import { getDb } from "@/db";
 import {
   credentials,
+  oauthAccounts,
   psychologistProfiles,
   psychologistSpecializations,
   specializations,
@@ -15,6 +18,8 @@ import { logActivity, notify } from "@/lib/server/audit";
 import { safeNext } from "@/lib/server/auth";
 import { hashPassword, sha256, verifyPassword } from "@/lib/server/crypto";
 import { emails, sendEmail } from "@/lib/server/email";
+import { GOOGLE_PENDING_COOKIE, verifyPending } from "@/lib/server/google";
+import { googleIdentityTaken } from "@/lib/server/oauth-accounts";
 import { clearRateLimit, rateLimit } from "@/lib/server/rate-limit";
 import { appUrl, requestMeta } from "@/lib/server/request";
 import { createSession, destroyAllSessions, destroySession, getSessionUser } from "@/lib/server/session";
@@ -24,6 +29,7 @@ import {
   emailSchema,
   fieldErrors,
   passwordSchema,
+  psychologistGoogleSignUpSchema,
   psychologistSignUpSchema,
   resetPasswordSchema,
   signInSchema,
@@ -92,17 +98,29 @@ export async function signUpPsychologist(_: FormState, form: FormData): Promise<
   } catch {
     credentialRows = [];
   }
-  const parsed = psychologistSignUpSchema.safeParse({
-    ...Object.fromEntries(form),
-    specializationIds: form.getAll("specializationIds"),
-    languages: form.getAll("languages"),
-    credentials: credentialRows,
-  });
   const values = { ...keep(form, ...fields), credentials: String(form.get("credentials") ?? "[]"), specializationIds: form.getAll("specializationIds").join(","), languages: form.getAll("languages").join(",") };
-  if (!parsed.success) return { errors: fieldErrors(parsed.error), values };
-  const d = parsed.data;
-  if (await emailTaken(d.email)) {
-    return { errors: { email: "An account with this email already exists. Sign in or reset your password." }, values };
+  const input = { ...Object.fromEntries(form), specializationIds: form.getAll("specializationIds"), languages: form.getAll("languages"), credentials: credentialRows };
+
+  // "Continue with Google": the identity comes from the signed hand-off cookie, never from the form.
+  const viaGoogle = form.get("via") === "google";
+  const google = viaGoogle ? verifyPending((await cookies()).get(GOOGLE_PENDING_COOKIE)?.value) : null;
+  if (viaGoogle && !google) return { message: "Your Google sign-in has expired. Please choose “Continue with Google” again.", values };
+
+  let d: Omit<z.infer<typeof psychologistSignUpSchema>, "confirmPassword" | "password"> & { password?: string };
+  if (google) {
+    const parsed = psychologistGoogleSignUpSchema.safeParse(input);
+    if (!parsed.success) return { errors: fieldErrors(parsed.error), values };
+    if (await googleIdentityTaken(google.sub, google.email)) {
+      return { message: "An account already exists for this Google email. Sign in with Google instead.", values };
+    }
+    d = { ...parsed.data, email: google.email };
+  } else {
+    const parsed = psychologistSignUpSchema.safeParse(input);
+    if (!parsed.success) return { errors: fieldErrors(parsed.error), values };
+    d = parsed.data;
+    if (await emailTaken(d.email)) {
+      return { errors: { email: "An account with this email already exists. Sign in or reset your password." }, values };
+    }
   }
 
   const db = await getDb();
@@ -112,12 +130,22 @@ export async function signUpPsychologist(_: FormState, form: FormData): Promise<
     .where(and(inArray(specializations.id, d.specializationIds), eq(specializations.active, true)));
   if (!validSpecs.length) return { errors: { specializationIds: "Choose at least one area of specialisation." }, values };
 
-  const passwordHash = await hashPassword(d.password);
+  const passwordHash = google ? null : await hashPassword(d.password!);
   const user = await db.transaction(async (tx) => {
     const [u] = await tx
       .insert(users)
-      .values({ email: d.email, name: d.name, phone: d.phone, role: "psychologist", passwordHash, timezone: d.timezone, termsAcceptedAt: new Date() })
+      .values({
+        email: d.email,
+        name: d.name,
+        phone: d.phone,
+        role: "psychologist",
+        passwordHash,
+        emailVerifiedAt: google ? new Date() : null, // Google has verified the address
+        timezone: d.timezone,
+        termsAcceptedAt: new Date(),
+      })
       .returning({ id: users.id, name: users.name, email: users.email });
+    if (google) await tx.insert(oauthAccounts).values({ provider: "google", providerUserId: google.sub, userId: u.id, email: google.email, lastUsedAt: new Date() });
     await tx.insert(psychologistProfiles).values({
       userId: u.id,
       title: d.title,
@@ -138,8 +166,9 @@ export async function signUpPsychologist(_: FormState, form: FormData): Promise<
     return u;
   });
 
-  await sendVerificationEmail(user);
-  await logActivity({ actorId: user.id, action: "auth.signup", entityType: "user", entityId: user.id, metadata: { role: "psychologist" } });
+  if (google) (await cookies()).delete(GOOGLE_PENDING_COOKIE);
+  else await sendVerificationEmail(user);
+  await logActivity({ actorId: user.id, action: "auth.signup", entityType: "user", entityId: user.id, metadata: { role: "psychologist", via: google ? "google" : "password" } });
   const admins = await db.select({ id: users.id }).from(users).where(and(eq(users.role, "admin"), eq(users.status, "active")));
   for (const a of admins) {
     await notify(a.id, { type: "verification.submitted", title: `New psychologist application: ${user.name}`, link: `/admin/psychologists/${user.id}` });

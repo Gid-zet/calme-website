@@ -72,10 +72,8 @@ export const credentialSchema = z.object({
   year: optional(z.coerce.number().int().min(1950, "Enter a valid year.").max(new Date().getFullYear() + 1, "Enter a valid year.")),
 });
 
-export const psychologistSignUpSchema = z
-  .object({
+const psychologistDetails = z.object({
     name: trimmed(2, 100, "Full name"),
-    email: emailSchema,
     phone: phoneSchema,
     title: trimmed(2, 80, "Professional title"),
     licenseCategory: z.enum(LICENSE_CATEGORIES),
@@ -88,9 +86,13 @@ export const psychologistSignUpSchema = z
     languages: z.array(trimmed(2, 40, "Language")).min(1, "Choose at least one language.").max(10),
     timezone,
     terms,
-  })
-  .extend(passwords.shape)
-  .superRefine(matchPasswords);
+  });
+
+/** Email + password application. */
+export const psychologistSignUpSchema = psychologistDetails.extend({ email: emailSchema }).extend(passwords.shape).superRefine(matchPasswords);
+
+/** After "Continue with Google": the email comes from the verified Google identity and there is no password. */
+export const psychologistGoogleSignUpSchema = psychologistDetails;
 
 export const signInSchema = z.object({
   email: emailSchema,

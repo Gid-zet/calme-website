@@ -6,6 +6,7 @@ import { signUpClient, signUpPsychologist } from "@/app/(auth)/actions";
 import { LICENSE_CATEGORIES, type FormState } from "@/lib/validation";
 import { Field, FieldError, FormMessage, PasswordField, SelectField, SubmitButton, TextArea } from "../forms/Field";
 import { Icon, type IconName } from "../ui/Icon";
+import { GoogleButton, OrDivider } from "./GoogleButton";
 
 type Role = "client" | "psychologist";
 type Spec = { id: string; name: string };
@@ -41,8 +42,42 @@ function Terms({ error }: { error?: string }) {
   );
 }
 
-export function SignUpForm({ initialRole, specializations, languages }: { initialRole: Role; specializations: Spec[]; languages: string[] }) {
+type GoogleIdentity = { name: string; email: string };
+
+export function SignUpForm({
+  initialRole,
+  specializations,
+  languages,
+  googleEnabled,
+  google,
+  error,
+}: {
+  initialRole: Role;
+  specializations: Spec[];
+  languages: string[];
+  googleEnabled?: boolean;
+  google?: GoogleIdentity;
+  error?: string;
+}) {
   const [role, setRole] = useState<Role>(initialRole);
+
+  // Back from Google as a new psychologist: only the professional application is left.
+  if (google) {
+    return (
+      <div style={{ animation: "fade .4s" }}>
+        <span className="hand text-2xl text-blue">almost there ✿</span>
+        <h1 className="mb-2 mt-1 text-[clamp(2.2rem,5vw,3rem)]">Finish your application</h1>
+        <p className="mb-6 rounded-2xl border-2 border-ink bg-mint-soft px-4 py-3 text-sm">
+          Signed in with Google as <b>{google.email}</b>. Add your professional details so our team can verify your registration.{" "}
+          <Link href="/sign-up" className="font-semibold underline">
+            Not you?
+          </Link>
+        </p>
+        <PsychologistForm specializations={specializations} languages={languages} google={google} />
+      </div>
+    );
+  }
+
   return (
     <div style={{ animation: "fade .4s" }}>
       <span className="hand text-2xl text-blue">hello there ✿</span>
@@ -53,6 +88,11 @@ export function SignUpForm({ initialRole, specializations, languages }: { initia
           Sign in
         </Link>
       </p>
+      {error && (
+        <div className="mb-4">
+          <FormMessage message={error} />
+        </div>
+      )}
 
       <fieldset className="mb-6 grid gap-3 sm:grid-cols-2">
         <legend className="mb-2 text-sm font-bold">I am joining as…</legend>
@@ -71,6 +111,14 @@ export function SignUpForm({ initialRole, specializations, languages }: { initia
           </label>
         ))}
       </fieldset>
+
+      {googleEnabled && (
+        <>
+          <GoogleButton role={role} label={role === "psychologist" ? "Apply with Google" : "Sign up with Google"} />
+          {role === "psychologist" && <p className="mt-2 text-center text-xs text-ink-2">You&apos;ll add your professional details next.</p>}
+          <OrDivider />
+        </>
+      )}
 
       {role === "client" ? <ClientForm languages={languages} /> : <PsychologistForm specializations={specializations} languages={languages} />}
     </div>
@@ -115,7 +163,7 @@ const STEP_FIELDS: string[][] = [
   ["specializationIds", "languages", "bio", "terms"],
 ];
 
-function PsychologistForm({ specializations, languages }: { specializations: Spec[]; languages: string[] }) {
+function PsychologistForm({ specializations, languages, google }: { specializations: Spec[]; languages: string[]; google?: GoogleIdentity }) {
   const [state, action] = useActionState(signUpPsychologist, {} as FormState);
   const tz = useBrowserTimezone();
   const [step, setStep] = useState(0);
@@ -172,11 +220,26 @@ function PsychologistForm({ specializations, languages }: { specializations: Spe
 
       <fieldset ref={(el) => void (stepRefs.current[0] = el)} hidden={step !== 0} className="grid gap-4">
         <legend className="sr-only">Account</legend>
-        <Field label="Full name" name="name" required minLength={2} maxLength={100} autoComplete="name" defaultValue={v.name} error={e.name} />
-        <Field label="Professional email" name="email" type="email" required autoComplete="email" defaultValue={v.email} error={e.email} />
+        <Field label="Full name" name="name" required minLength={2} maxLength={100} autoComplete="name" defaultValue={v.name || google?.name} error={e.name} />
+        {google ? (
+          <>
+            {/* The email comes from Google on the server; this is display only. */}
+            <input type="hidden" name="via" value="google" />
+            <div className="field">
+              <span className="text-[.88rem] font-bold">Professional email</span>
+              <p className="rounded-[14px] border-2 border-ink/30 bg-white px-4 py-3 font-semibold">{google.email}</p>
+            </div>
+          </>
+        ) : (
+          <Field label="Professional email" name="email" type="email" required autoComplete="email" defaultValue={v.email} error={e.email} />
+        )}
         <Field label="Phone number" name="phone" type="tel" required autoComplete="tel" placeholder="+233 24 123 4567" defaultValue={v.phone} error={e.phone} />
-        <PasswordField name="password" autoComplete="new-password" showStrength error={e.password} />
-        <PasswordField name="confirmPassword" label="Confirm password" autoComplete="new-password" error={e.confirmPassword} />
+        {!google && (
+          <>
+            <PasswordField name="password" autoComplete="new-password" showStrength error={e.password} />
+            <PasswordField name="confirmPassword" label="Confirm password" autoComplete="new-password" error={e.confirmPassword} />
+          </>
+        )}
       </fieldset>
 
       <fieldset ref={(el) => void (stepRefs.current[1] = el)} hidden={step !== 1} className="grid gap-4">

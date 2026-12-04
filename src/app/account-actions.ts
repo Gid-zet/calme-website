@@ -60,6 +60,9 @@ export async function changePassword(_: FormState, form: FormData): Promise<Form
   if (form.get("password") !== form.get("confirmPassword")) return { errors: { confirmPassword: "Passwords don't match." } };
   const db = await getDb();
   const [row] = await db.select({ hash: users.passwordHash }).from(users).where(eq(users.id, user.id));
+  if (!row?.hash) {
+    return { message: "You sign in with Google, so there's no current password. To add one, sign out and use “Forgot password?” on the sign-in page." };
+  }
   if (!(await verifyPassword(String(form.get("currentPassword") ?? ""), row?.hash))) return { errors: { currentPassword: "Your current password is incorrect." } };
   await db.update(users).set({ passwordHash: await hashPassword(next.data), updatedAt: new Date() }).where(eq(users.id, user.id));
   // Keep this device signed in; sign out every other session.

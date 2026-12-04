@@ -229,6 +229,73 @@ async function main() {
     assert.ok(await booking.sendReminders() >= 0);
   });
 
+  console.log("\nGoogle sign-in: account linking");
+  const { resolveGoogleIdentity, googleIdentityTaken } = await import("../src/lib/server/oauth-accounts");
+  const { hashPassword } = await import("../src/lib/server/crypto");
+  const g = (sub: string, email: string) => ({ sub, email, name: "Google Person" });
+  const opts = { role: "client" as const, timezone: "Europe/London" };
+
+  await test("a new Google identity creates a verified client, never another role", async () => {
+    const r = await resolveGoogleIdentity(g("g-new", "new.person@t.test"), opts);
+    assert.equal(r.kind, "user");
+    if (r.kind !== "user") return;
+    assert.equal(r.role, "client");
+    assert.equal(r.created, true);
+    const [u] = await db.select().from(s.users).where(eq(s.users.id, r.userId));
+    assert.ok(u.emailVerifiedAt && u.termsAcceptedAt);
+    assert.equal(u.passwordHash, null);
+    assert.equal(u.timezone, "Europe/London");
+  });
+
+  await test("the same Google identity signs back in to the same account", async () => {
+    const a1 = await resolveGoogleIdentity(g("g-new", "new.person@t.test"), opts);
+    assert.ok(a1.kind === "user" && !a1.created);
+    const links = await db.select().from(s.oauthAccounts).where(eq(s.oauthAccounts.providerUserId, "g-new"));
+    assert.equal(links.length, 1);
+  });
+
+  await test("an existing verified account is linked by email and keeps its password", async () => {
+    const hash = await hashPassword("KeepMe12345");
+    const [u] = await db.insert(s.users).values({ email: "verified@t.test", name: "V", role: "psychologist", passwordHash: hash, emailVerifiedAt: new Date() }).returning();
+    const r = await resolveGoogleIdentity(g("g-ver", "verified@t.test"), opts);
+    assert.ok(r.kind === "user" && r.userId === u.id && r.role === "psychologist" && !r.created);
+    const [after] = await db.select().from(s.users).where(eq(s.users.id, u.id));
+    assert.equal(after.passwordHash, hash);
+  });
+
+  await test("an unverified account with that email loses its password and sessions (takeover defence)", async () => {
+    const [u] = await db.insert(s.users).values({ email: "squatter@t.test", name: "S", role: "client", passwordHash: await hashPassword("Attacker123") }).returning();
+    await db.insert(s.sessions).values({ id: "sess-squat", userId: u.id, expiresAt: new Date(Date.now() + 86400_000) });
+    const r = await resolveGoogleIdentity(g("g-owner", "squatter@t.test"), opts);
+    assert.ok(r.kind === "user" && r.userId === u.id);
+    const [after] = await db.select().from(s.users).where(eq(s.users.id, u.id));
+    assert.equal(after.passwordHash, null);
+    assert.ok(after.emailVerifiedAt);
+    assert.equal((await db.select().from(s.sessions).where(eq(s.sessions.userId, u.id))).length, 0);
+  });
+
+  await test("a new psychologist is sent to the application instead of getting an account", async () => {
+    const r = await resolveGoogleIdentity(g("g-psy", "new.psych@t.test"), { role: "psychologist", timezone: "Africa/Accra" });
+    assert.equal(r.kind, "needs_application");
+    assert.equal((await db.select().from(s.users).where(eq(s.users.email, "new.psych@t.test"))).length, 0);
+    assert.equal(await googleIdentityTaken("g-psy", "new.psych@t.test"), false);
+    assert.equal(await googleIdentityTaken("g-new", "x@t.test"), true);
+  });
+
+  await test("suspended or deactivated accounts are refused", async () => {
+    await db.insert(s.users).values({ email: "suspended@t.test", name: "X", role: "client", status: "suspended", emailVerifiedAt: new Date() });
+    const r = await resolveGoogleIdentity(g("g-sus", "suspended@t.test"), opts);
+    assert.deepEqual(r, { kind: "inactive", status: "suspended" });
+  });
+
+  await test("an existing admin can use Google, but Google never creates an admin", async () => {
+    const [ad] = await db.insert(s.users).values({ email: "boss@t.test", name: "Boss", role: "admin", passwordHash: await hashPassword("Admin12345"), emailVerifiedAt: new Date() }).returning();
+    const r = await resolveGoogleIdentity(g("g-boss", "boss@t.test"), opts);
+    assert.ok(r.kind === "user" && r.userId === ad.id && r.role === "admin");
+    const admins = await db.select().from(s.users).where(eq(s.users.role, "admin"));
+    assert.equal(admins.length, 1);
+  });
+
   console.log(`\n${passed} passed${process.exitCode ? ", some FAILED" : ""}`);
   if (!REAL) fs.rmSync(DIR, { recursive: true, force: true });
   process.exit(process.exitCode ?? 0);
